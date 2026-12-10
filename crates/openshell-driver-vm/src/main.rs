@@ -11,7 +11,6 @@ use openshell_driver_vm::{VM_RUNTIME_DIR_ENV, configured_runtime_dir};
 use openshell_driver_vm::{
     VmBackend, VmDriver, VmDriverConfig, VmLaunchConfig, VmMount, VsockPortMap, procguard, run_vm,
 };
-use std::net::SocketAddr;
 use std::path::PathBuf;
 use tokio::net::UnixListener;
 use tracing::info;
@@ -74,21 +73,11 @@ struct Args {
     #[arg(long, hide = true, default_value_t = 1)]
     vm_krun_log_level: u32,
 
-    #[arg(long, env = "OPENSHELL_COMPUTE_DRIVER_BIND")]
-    bind_address: Option<SocketAddr>,
-
     #[arg(long, env = "OPENSHELL_COMPUTE_DRIVER_SOCKET")]
     bind_socket: Option<PathBuf>,
 
     #[arg(long, hide = true)]
     expected_peer_pid: Option<u32>,
-
-    #[arg(
-        long,
-        env = "OPENSHELL_COMPUTE_DRIVER_ALLOW_UNAUTHENTICATED_TCP",
-        default_value_t = false
-    )]
-    allow_unauthenticated_tcp: bool,
 
     #[arg(
         long,
@@ -330,7 +319,10 @@ async fn main() -> Result<()> {
     );
     args.otlp.warn_deprecated();
 
-    let listen_mode = compute_driver_listen_mode(&args).map_err(|err| miette::miette!("{err}"))?;
+    let ComputeDriverSocket {
+        socket_path,
+        expected_peer_pid,
+    } = compute_driver_socket(&args).map_err(|err| miette::miette!("{err}"))?;
 
     // Arm procguard so that if the gateway is killed (SIGKILL or crash)
     // we also die. Without this the driver is reparented to init and
@@ -399,77 +391,45 @@ async fn main() -> Result<()> {
     .map_err(|err| miette::miette!("{err}"))?;
 
     let socket_cleanup = driver.clone();
-    let result = match listen_mode {
-        ComputeDriverListenMode::Unix {
-            socket_path,
-            expected_peer_pid,
-        } => {
-            prepare_compute_driver_socket(&socket_path).map_err(|err| miette::miette!("{err}"))?;
+    prepare_compute_driver_socket(&socket_path).map_err(|err| miette::miette!("{err}"))?;
 
-            info!(socket = %socket_path.display(), "Starting vm compute driver");
-            let listener = UnixListener::bind(&socket_path).into_diagnostic()?;
-            restrict_socket_permissions(&socket_path).map_err(|err| miette::miette!("{err}"))?;
-            let result = tonic::transport::Server::builder()
-                .layer(openshell_otel::compute_driver_rpc_layer())
-                .add_service(ComputeDriverServer::new(driver))
-                .serve_with_incoming_shutdown(
-                    AuthenticatedUnixIncoming::new(listener, expected_peer_pid),
-                    shutdown_signal(),
-                )
-                .await
-                .into_diagnostic();
-            let _ = std::fs::remove_file(&socket_path);
-            result
-        }
-        ComputeDriverListenMode::Tcp(bind_address) => {
-            info!(address = %bind_address, "Starting unauthenticated dev vm compute driver");
-            tonic::transport::Server::builder()
-                .layer(openshell_otel::compute_driver_rpc_layer())
-                .add_service(ComputeDriverServer::new(driver))
-                .serve_with_shutdown(bind_address, shutdown_signal())
-                .await
-                .into_diagnostic()
-        }
-    };
+    info!(socket = %socket_path.display(), "Starting vm compute driver");
+    let listener = UnixListener::bind(&socket_path).into_diagnostic()?;
+    restrict_socket_permissions(&socket_path).map_err(|err| miette::miette!("{err}"))?;
+    let result = tonic::transport::Server::builder()
+        .layer(openshell_otel::compute_driver_rpc_layer())
+        .add_service(ComputeDriverServer::new(driver))
+        .serve_with_incoming_shutdown(
+            AuthenticatedUnixIncoming::new(listener, expected_peer_pid),
+            shutdown_signal(),
+        )
+        .await
+        .into_diagnostic();
+    let _ = std::fs::remove_file(&socket_path);
     socket_cleanup.remove_socket_root();
     result
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ComputeDriverListenMode {
-    Unix {
-        socket_path: PathBuf,
-        expected_peer_pid: Option<u32>,
-    },
-    Tcp(SocketAddr),
+#[derive(Debug, PartialEq, Eq)]
+struct ComputeDriverSocket {
+    socket_path: PathBuf,
+    expected_peer_pid: Option<u32>,
 }
 
-fn compute_driver_listen_mode(args: &Args) -> std::result::Result<ComputeDriverListenMode, String> {
-    if let Some(socket_path) = args.bind_socket.clone() {
-        if args.expected_peer_pid.is_none() && !args.allow_same_uid_peer {
-            return Err(
-                "--expected-peer-pid is required with --bind-socket; use --allow-same-uid-peer only for local development"
-                    .to_string(),
-            );
-        }
-        return Ok(ComputeDriverListenMode::Unix {
-            socket_path,
-            expected_peer_pid: args.expected_peer_pid,
-        });
-    }
-
-    if !args.allow_unauthenticated_tcp {
+fn compute_driver_socket(args: &Args) -> std::result::Result<ComputeDriverSocket, String> {
+    let Some(socket_path) = args.bind_socket.clone() else {
+        return Err("--bind-socket is required".to_string());
+    };
+    if args.expected_peer_pid.is_none() && !args.allow_same_uid_peer {
         return Err(
-            "--bind-socket is required; unauthenticated TCP mode is disabled unless --allow-unauthenticated-tcp is set for local development"
+            "--expected-peer-pid is required with --bind-socket; use --allow-same-uid-peer only for local development"
                 .to_string(),
         );
     }
-
-    let Some(bind_address) = args.bind_address else {
-        return Err("--bind-address is required with --allow-unauthenticated-tcp".to_string());
-    };
-
-    Ok(ComputeDriverListenMode::Tcp(bind_address))
+    Ok(ComputeDriverSocket {
+        socket_path,
+        expected_peer_pid: args.expected_peer_pid,
+    })
 }
 
 fn build_vm_launch_config(args: &Args) -> std::result::Result<VmLaunchConfig, String> {
@@ -623,7 +583,7 @@ fn maybe_reexec_internal_vm_with_runtime_env() -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Args, ComputeDriverListenMode, compute_driver_listen_mode, parse_vm_mount_arg};
+    use super::{Args, ComputeDriverSocket, compute_driver_socket, parse_vm_mount_arg};
     use clap::Parser;
     use std::path::PathBuf;
 
@@ -737,10 +697,13 @@ mod tests {
     }
 
     #[test]
-    fn listen_mode_rejects_default_tcp() {
-        let args = Args::parse_from(["openshell-driver-vm"]);
-        let err = compute_driver_listen_mode(&args).expect_err("default TCP should be disabled");
-        assert!(err.contains("--bind-socket is required"));
+    fn driver_mode_requires_bind_socket() {
+        temp_env::with_var_unset("OPENSHELL_COMPUTE_DRIVER_SOCKET", || {
+            let args = Args::parse_from(["openshell-driver-vm"]);
+            let err = compute_driver_socket(&args)
+                .expect_err("the driver must not start without a socket");
+            assert!(err.contains("--bind-socket is required"));
+        });
     }
 
     #[test]
@@ -781,49 +744,34 @@ mod tests {
     }
 
     #[test]
-    fn listen_mode_rejects_bind_address_without_tcp_opt_in() {
-        let args = Args::parse_from(["openshell-driver-vm", "--bind-address", "127.0.0.1:50061"]);
-        let err =
-            compute_driver_listen_mode(&args).expect_err("TCP bind should require explicit opt-in");
-        assert!(err.contains("--allow-unauthenticated-tcp"));
+    fn rejects_the_removed_tcp_flags() {
+        for removed in [
+            &["--bind-address", "127.0.0.1:0"][..],
+            &["--allow-unauthenticated-tcp"][..],
+        ] {
+            let error = Args::try_parse_from(
+                std::iter::once("openshell-driver-vm").chain(removed.iter().copied()),
+            )
+            .expect_err("the driver must not accept a TCP listener");
+            assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
+            assert!(error.to_string().contains(removed[0]), "{error}");
+        }
     }
 
     #[test]
-    fn listen_mode_requires_bind_address_with_tcp_opt_in() {
-        let args = Args::parse_from(["openshell-driver-vm", "--allow-unauthenticated-tcp"]);
-        let err =
-            compute_driver_listen_mode(&args).expect_err("TCP opt-in should require an address");
-        assert!(err.contains("--bind-address is required"));
-    }
-
-    #[test]
-    fn listen_mode_accepts_explicit_unauthenticated_tcp() {
-        let args = Args::parse_from([
-            "openshell-driver-vm",
-            "--allow-unauthenticated-tcp",
-            "--bind-address",
-            "127.0.0.1:50061",
-        ]);
-        assert_eq!(
-            compute_driver_listen_mode(&args).unwrap(),
-            ComputeDriverListenMode::Tcp("127.0.0.1:50061".parse().unwrap())
-        );
-    }
-
-    #[test]
-    fn listen_mode_requires_expected_peer_pid_for_uds() {
+    fn socket_requires_expected_peer_pid() {
         let args = Args::parse_from([
             "openshell-driver-vm",
             "--bind-socket",
             "/tmp/compute-driver.sock",
         ]);
-        let err = compute_driver_listen_mode(&args)
+        let err = compute_driver_socket(&args)
             .expect_err("UDS should require gateway peer pid by default");
         assert!(err.contains("--expected-peer-pid is required"));
     }
 
     #[test]
-    fn listen_mode_accepts_uds_with_expected_peer_pid() {
+    fn socket_accepts_expected_peer_pid() {
         let args = Args::parse_from([
             "openshell-driver-vm",
             "--bind-socket",
@@ -832,8 +780,8 @@ mod tests {
             "42",
         ]);
         assert_eq!(
-            compute_driver_listen_mode(&args).unwrap(),
-            ComputeDriverListenMode::Unix {
+            compute_driver_socket(&args).unwrap(),
+            ComputeDriverSocket {
                 socket_path: PathBuf::from("/tmp/compute-driver.sock"),
                 expected_peer_pid: Some(42),
             }
@@ -841,7 +789,7 @@ mod tests {
     }
 
     #[test]
-    fn listen_mode_accepts_explicit_same_uid_uds_dev_mode() {
+    fn socket_accepts_explicit_same_uid_dev_mode() {
         let args = Args::parse_from([
             "openshell-driver-vm",
             "--bind-socket",
@@ -849,8 +797,8 @@ mod tests {
             "--allow-same-uid-peer",
         ]);
         assert_eq!(
-            compute_driver_listen_mode(&args).unwrap(),
-            ComputeDriverListenMode::Unix {
+            compute_driver_socket(&args).unwrap(),
+            ComputeDriverSocket {
                 socket_path: PathBuf::from("/tmp/compute-driver.sock"),
                 expected_peer_pid: None,
             }
