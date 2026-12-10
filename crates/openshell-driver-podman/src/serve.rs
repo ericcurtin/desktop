@@ -91,9 +91,8 @@ async fn run(
     let settings = read_settings()?;
     openshell_driver_sdk::check_backend_within("Podman", check_backend(&settings)).await?;
 
-    let listener =
-        openshell_core::external_driver_socket::bind_in_owned_directory(&args.bind_socket)
-            .map_err(StartResult::error)?;
+    let listener = openshell_core::external_driver_socket::bind_private(&args.bind_socket)
+        .map_err(StartResult::error)?;
     let _cleanup =
         openshell_core::external_driver_socket::SocketCleanup::new(args.bind_socket.clone());
 

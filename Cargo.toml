@@ -13,17 +13,19 @@ license = "Apache-2.0"
 repository = "https://github.com/NVIDIA/OpenShell"
 
 [workspace.dependencies]
-# Keep the OpenShell platform crates on the same ai-openshell/openshell revision.
-openshell-core = { git = "https://github.com/ai-openshell/openshell", rev = "39f8f1f8cdfb1e81d7a868bc5d26a00e09855e34", default-features = false }
-openshell-isolation-interface = { git = "https://github.com/ai-openshell/openshell", rev = "39f8f1f8cdfb1e81d7a868bc5d26a00e09855e34" }
-openshell-sandbox-backend = { git = "https://github.com/ai-openshell/openshell", rev = "39f8f1f8cdfb1e81d7a868bc5d26a00e09855e34" }
-openshell-otel = { git = "https://github.com/ai-openshell/openshell", rev = "39f8f1f8cdfb1e81d7a868bc5d26a00e09855e34" }
-openshell-driver-sdk = { git = "https://github.com/ai-openshell/openshell", rev = "39f8f1f8cdfb1e81d7a868bc5d26a00e09855e34" }
-openshell-driver-launch = { git = "https://github.com/ai-openshell/openshell", rev = "39f8f1f8cdfb1e81d7a868bc5d26a00e09855e34" }
-openshell-otel-test-support = { git = "https://github.com/ai-openshell/openshell", rev = "39f8f1f8cdfb1e81d7a868bc5d26a00e09855e34" }
-openshell-policy = { git = "https://github.com/ai-openshell/openshell", rev = "39f8f1f8cdfb1e81d7a868bc5d26a00e09855e34" }
-openshell-vfio = { git = "https://github.com/ai-openshell/openshell", rev = "39f8f1f8cdfb1e81d7a868bc5d26a00e09855e34" }
-openshell-crypto = { git = "https://github.com/ai-openshell/openshell", rev = "39f8f1f8cdfb1e81d7a868bc5d26a00e09855e34", default-features = false, features = ["aws-lc"] }
+# OpenShell platform crates, pinned to one commit of ai-openshell/openshell: a main commit (v0.1.11 plus later changes).
+# It has the driver launch protocol and SDK (PR 5914), which the drivers here build on, and the
+# openshell-container-runtime crate (PR 6023).
+openshell-core = { git = "https://github.com/ai-openshell/openshell", rev = "9972314fa89320860e734f533e08d6994407d5fe", default-features = false }
+openshell-isolation-interface = { git = "https://github.com/ai-openshell/openshell", rev = "9972314fa89320860e734f533e08d6994407d5fe" }
+openshell-sandbox-backend = { git = "https://github.com/ai-openshell/openshell", rev = "9972314fa89320860e734f533e08d6994407d5fe" }
+openshell-otel = { git = "https://github.com/ai-openshell/openshell", rev = "9972314fa89320860e734f533e08d6994407d5fe" }
+openshell-driver-sdk = { git = "https://github.com/ai-openshell/openshell", rev = "9972314fa89320860e734f533e08d6994407d5fe" }
+openshell-driver-launch = { git = "https://github.com/ai-openshell/openshell", rev = "9972314fa89320860e734f533e08d6994407d5fe" }
+openshell-otel-test-support = { git = "https://github.com/ai-openshell/openshell", rev = "9972314fa89320860e734f533e08d6994407d5fe" }
+openshell-policy = { git = "https://github.com/ai-openshell/openshell", rev = "9972314fa89320860e734f533e08d6994407d5fe" }
+openshell-vfio = { git = "https://github.com/ai-openshell/openshell", rev = "9972314fa89320860e734f533e08d6994407d5fe" }
+openshell-crypto = { git = "https://github.com/ai-openshell/openshell", rev = "9972314fa89320860e734f533e08d6994407d5fe", default-features = false, features = ["aws-lc"] }
 openshell-container-runtime = { path = "crates/openshell-container-runtime" }
 
 tokio = { version = "1.53.3", features = ["full"] }

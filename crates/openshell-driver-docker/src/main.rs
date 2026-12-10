@@ -97,9 +97,8 @@ async fn main() -> Result<()> {
         .await
         .into_diagnostic()?;
 
-    let listener =
-        openshell_core::external_driver_socket::bind_in_owned_directory(&args.bind_socket)
-            .map_err(|err| miette::miette!("{err}"))?;
+    let listener = openshell_core::external_driver_socket::bind_private(&args.bind_socket)
+        .map_err(|err| miette::miette!("{err}"))?;
     let _cleanup =
         openshell_core::external_driver_socket::SocketCleanup::new(args.bind_socket.clone());
     info!(socket = %args.bind_socket.display(), "Starting Docker compute driver");
