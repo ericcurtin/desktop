@@ -1,0 +1,48 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "openshell-driver-sbx"
+description = "Docker Sandboxes (sbx) compute driver for OpenShell"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "openshell_driver_sbx"
+path = "src/lib.rs"
+
+[[bin]]
+name = "openshell-driver-sbx"
+path = "src/main.rs"
+
+[dependencies]
+openshell-core = { workspace = true, default-features = false, features = ["clap", "jwt"] }
+openshell-isolation-interface = { workspace = true }
+openshell-sandbox-backend = { workspace = true }
+
+tokio = { workspace = true }
+tonic = { workspace = true, features = ["transport"] }
+futures = { workspace = true }
+tokio-stream = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+clap = { workspace = true }
+miette = { workspace = true }
+thiserror = { workspace = true }
+sha2 = { workspace = true }
+nix = { workspace = true }
+tempfile = "3"
+http = { workspace = true }
+
+[dev-dependencies]
+prost-types = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true
