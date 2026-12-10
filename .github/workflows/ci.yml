@@ -34,6 +34,23 @@ jobs:
             *.rs *.sh *.toml *.yml *.yaml *.json
           exclude: .github/workflows/release-vm-kernel.yml
 
+  # Every Cargo.toml and Cargo.lock, including the test workspaces, must pin the same OpenShell
+  # commit; the workflows take the commit for tmachine and the test-inputs bundle from it.
+  openshell-pins:
+    name: OpenShell pins
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the OpenShell pins agree
+        run: hack/openshell-rev.sh check
+
+      - name: Test the pin bump scripts
+        run: hack/automation/openshell-bump-test.sh
+
   rust:
     name: Rust checks
     runs-on: ubuntu-latest
@@ -62,6 +79,16 @@ jobs:
 
       - name: Test
         run: cargo test --workspace
+
+      # The driver suites are workspaces of their own, so the commands above skip them. Their
+      # tests need a gateway; Driver Build and Test runs them on tmachine.
+      - name: Format and lint the driver suites
+        run: |
+          set -euo pipefail
+          for suite in tests/suites/drivers/*/; do
+            cargo fmt --manifest-path "${suite}Cargo.toml" --all --check
+            cargo clippy --locked --manifest-path "${suite}Cargo.toml" --workspace --all-targets -- -D warnings
+          done
 
   workflow-lint:
     name: Workflow lint

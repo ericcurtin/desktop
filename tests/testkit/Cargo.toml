@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# OpenShell's openshell-test-runner builds testkit-ready, the readiness check every suite bundle
+# carries, with `cargo build --manifest-path tests/testkit/Cargo.toml -p openshell-testkit
+# --bin testkit-ready` from the repository it runs in. This workspace gives it that path here,
+# with testkit from the same OpenShell revision as the suites.
+[package]
+name = "testkit-ready-shim"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+openshell-testkit = { git = "https://github.com/ai-openshell/openshell", rev = "b5fb5d59dc52281760a2020e07d075256890ced9" }
+
+[workspace]

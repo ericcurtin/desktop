@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: Copyright (c) 2025-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Each driver suite is its own workspace, with its own lockfile. The Podman suite has one
+# package per area, so an E2E row can run one of them (openshell-test-runner --package).
+[workspace]
+resolver = "2"
+members = ["lifecycle", "userns"]

@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+
+# Desktop's suites run against the packaged gateway (registered as openshell)
+# with the Docker and Podman drivers built here. Environments and installers
+# come from the pinned OpenShell checkout.
+installers:
+  deb: {}
+  rpm: {}
+
+suites:
+  # The prebuilt conformance program takes no package selection.
+  conformance:          { family: conformance }
+  drivers/docker:       { family: drivers/docker }
+  drivers/podman:       { family: drivers/podman }
+  # Only userns depends on the environment's OPENSHELL_TEST_PODMAN_USERNS.
+  drivers/podman/userns: { family: drivers/podman, package: userns }
+
+rows:
+  - { suite: conformance,           environment: ubuntu-docker-rootful,                 installer: deb }
+  - { suite: conformance,           environment: fedora-podman-rootful,                 installer: rpm }
+  - { suite: conformance,           environment: fedora-podman-rootless,                installer: rpm }
+  - { suite: drivers/docker,        environment: ubuntu-docker-rootful,                 installer: deb }
+  - { suite: drivers/podman,        environment: fedora-podman-rootful-userns-default,  installer: rpm }
+  - { suite: drivers/podman/userns, environment: fedora-podman-rootful-userns-auto,     installer: rpm }
+  - { suite: drivers/podman/userns, environment: fedora-podman-rootful-userns-keep-id,  installer: rpm }
+  - { suite: drivers/podman/userns, environment: fedora-podman-rootful-userns-private,  installer: rpm }
+  - { suite: drivers/podman,        environment: fedora-podman-rootless-userns-default, installer: rpm }
+  - { suite: drivers/podman/userns, environment: fedora-podman-rootless-userns-auto,    installer: rpm }
+  - { suite: drivers/podman/userns, environment: fedora-podman-rootless-userns-keep-id, installer: rpm }
+  - { suite: drivers/podman/userns, environment: fedora-podman-rootless-userns-private, installer: rpm }
