@@ -2750,6 +2750,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "openshell-driver-sbx"
+version = "0.0.0"
+dependencies = [
+ "clap",
+ "futures",
+ "http",
+ "miette",
+ "nix",
+ "openshell-core",
+ "openshell-isolation-interface",
+ "openshell-sandbox-backend",
+ "prost-types",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tokio-stream",
+ "toml",
+ "tonic",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "openshell-driver-sdk"
 version = "0.0.0"
 source = "git+https://github.com/ai-openshell/openshell?rev=b5fb5d59dc52281760a2020e07d075256890ced9#b5fb5d59dc52281760a2020e07d075256890ced9"

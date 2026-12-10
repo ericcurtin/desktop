@@ -3,7 +3,8 @@
 The OpenShell desktop compute drivers: Docker, Podman and VM, with the code they share
 (`openshell-container-runtime`) and the VM runtime build scripts. They were moved from
 [ai-openshell/openshell](https://github.com/ai-openshell/openshell) with their history, from the
-v0.1.11 release; `hack/migration/FREEZE` records the commit.
+v0.1.11 release; `hack/migration/FREEZE` records the commit. An optional, experimental driver for
+Docker Sandboxes (`sbx`) microVMs was added after the move.
 
 The crates depend on OpenShell's platform crates (`openshell-core`, `openshell-driver-sdk`,
 `openshell-driver-launch` and others) through git dependencies pinned to one OpenShell commit in the
@@ -15,6 +16,18 @@ cargo test --workspace
 ```
 
 The VM driver's tests build ext4 images and need `mke2fs` (e2fsprogs 1.43 or newer).
+
+## Drivers
+
+| Crate | Sandbox | Selected by |
+|---|---|---|
+| [`openshell-driver-docker`](crates/openshell-driver-docker/README.md) | Docker container | launched by the gateway (`compute_driver = "docker"`) |
+| [`openshell-driver-podman`](crates/openshell-driver-podman/README.md) | Podman container | launched by the gateway (`compute_driver = "podman"`) |
+| [`openshell-driver-vm`](crates/openshell-driver-vm/README.md) | libkrun microVM | launched by the gateway (`compute_driver = "vm"`) |
+| [`openshell-driver-sbx`](crates/openshell-driver-sbx/README.md) | Docker Sandboxes (`sbx`) microVM, optional | started by the operator, selected as an extension driver (`compute_driver = "sbx"`, `socket_path`) |
+
+The `sbx` driver needs `sbx` and KVM, so CI builds, lints and unit-tests it with the rest of the
+workspace but does not run it; there is no conformance matrix row for it.
 
 ## CI
 
