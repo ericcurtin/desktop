@@ -74,6 +74,8 @@ pub struct DockerBoundarySpec {
     pub gpu_requested: bool,
     pub listener_socket: PathBuf,
     pub control_socket: PathBuf,
+    /// Route handle for a multi-tenant shared supervisor listener.
+    pub route: Option<String>,
     pub sandbox_tls: SandboxTlsServerConfig,
     pub supervisor_tls: SandboxTlsClientConfig,
     pub host_gateway_ip: Option<IpAddr>,
@@ -100,6 +102,28 @@ impl DockerBoundarySpec {
         }
         let provisioning_evidence =
             provisioning_evidence(&resource_claims["docker.container_id"], &self.generation)?;
+        let (listener, transport) = match self.route {
+            Some(route) => (
+                BoundaryListener::RuntimeInitiatedRoutedUnix {
+                    socket_path: self.listener_socket,
+                    route: route.clone(),
+                    tls: self.sandbox_tls,
+                },
+                SandboxTransport::RuntimeInitiatedRouted {
+                    authority: "local-shared-supervisor".to_string(),
+                    route,
+                },
+            ),
+            None => (
+                BoundaryListener::RuntimeInitiatedUnix {
+                    socket_path: self.listener_socket,
+                    tls: self.sandbox_tls,
+                },
+                SandboxTransport::RuntimeInitiatedUnix {
+                    socket_path: self.control_socket,
+                },
+            ),
+        };
         Ok(DockerBoundaryProvisioning {
             boundary_config: BoundaryConfig {
                 boundary_id: self.boundary_id.clone(),
@@ -109,10 +133,7 @@ impl DockerBoundarySpec {
                 auth_epoch: self.auth_epoch,
                 gateway_id: self.gateway_id,
                 verification_keys: self.verification_keys,
-                listener: BoundaryListener::RuntimeInitiatedUnix {
-                    socket_path: self.listener_socket,
-                    tls: self.sandbox_tls,
-                },
+                listener,
                 resource_claims: resource_claims.clone(),
                 resource_claim_files: BTreeMap::new(),
                 workload_identity: self.workload_identity.clone(),
@@ -124,9 +145,7 @@ impl DockerBoundarySpec {
                 generation: self.generation,
                 session_id: self.session_id,
                 workload_identity: self.workload_identity,
-                transport: SandboxTransport::RuntimeInitiatedUnix {
-                    socket_path: self.control_socket,
-                },
+                transport,
                 tls: self.supervisor_tls,
                 host_gateway_ip: self.host_gateway_ip,
                 resource_claims,
@@ -186,6 +205,7 @@ mod tests {
             gpu_requested: true,
             listener_socket: PathBuf::from("/run/openshell/boundary/control.sock"),
             control_socket: PathBuf::from("/host/control.sock"),
+            route: None,
             sandbox_tls: SandboxTlsServerConfig {
                 certificate_chain_path: PathBuf::from("/run/openshell/boundary/server.crt"),
                 private_key_path: PathBuf::from("/run/openshell/boundary/server.key"),

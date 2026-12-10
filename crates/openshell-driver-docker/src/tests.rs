@@ -103,6 +103,7 @@ async fn restart_rotates_bootstrap_descriptor_and_provisioning_evidence_together
         gpu_requested: false,
         listener_socket: BOUNDARY_SOCKET_MOUNT_PATH.into(),
         control_socket: BOUNDARY_SOCKET_MOUNT_PATH.into(),
+        route: None,
         sandbox_tls: SandboxTlsServerConfig {
             certificate_chain_path: BOUNDARY_CERTIFICATE_MOUNT_PATH.into(),
             private_key_path: BOUNDARY_PRIVATE_KEY_MOUNT_PATH.into(),
@@ -368,6 +369,7 @@ pub fn runtime_config() -> DockerDriverRuntimeConfig {
         provider_spiffe_workload_api_socket: None,
         app_armor_profile: Some(AppArmorProfile::Unconfined),
         network_trust: None,
+        shared_supervisor: None,
     }
 }
 

@@ -16,10 +16,13 @@ path = "src/main.rs"
 
 [dependencies]
 openshell-core = { workspace = true, default-features = false, features = ["driver-extraction", "otel", "clap"] }
+openshell-crypto = { workspace = true }
 openshell-isolation-interface = { workspace = true }
 openshell-sandbox-backend = { workspace = true }
+openshell-supervisor-control = { workspace = true }
 openshell-driver-sdk = { workspace = true }
 openshell-otel = { workspace = true }
+rcgen = { workspace = true }
 
 opentelemetry = { workspace = true }
 opentelemetry_sdk = { workspace = true }

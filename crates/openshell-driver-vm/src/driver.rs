@@ -7658,6 +7658,7 @@ fn inject_guest_boundary_bundle(
         | BoundaryListener::Vsock { tls, .. }
         | BoundaryListener::RuntimeInitiatedTlsTcp { tls, .. }
         | BoundaryListener::RuntimeInitiatedUnix { tls, .. }
+        | BoundaryListener::RuntimeInitiatedRoutedUnix { tls, .. }
         | BoundaryListener::RuntimeInitiatedVsock { tls, .. } => tls.clone(),
     };
     let encoded_config = config

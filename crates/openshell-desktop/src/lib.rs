@@ -18,6 +18,8 @@ compile_error!(
 
 pub mod bootstrap;
 mod drivers;
+#[cfg(all(unix, feature = "supervisor"))]
+pub mod shared_supervisor;
 #[cfg(feature = "supervisor")]
 pub mod supervisor;
 

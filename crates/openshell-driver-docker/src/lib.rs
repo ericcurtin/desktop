@@ -284,6 +284,22 @@ pub struct DockerComputeConfig {
     /// `AppArmor` confinement requested for the workload container.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_armor_profile: Option<AppArmorProfile>,
+
+    /// Optional gateway-owned multi-tenant shared supervisor bound to a host
+    /// Unix socket. When set, sandboxes bind-mount this socket instead of
+    /// running a per-sandbox `openshell-supervisor` container.
+    #[serde(skip)]
+    pub shared_supervisor: Option<DockerSharedSupervisor>,
+}
+
+/// Host-side multi-tenant shared supervisor coordinates for in-process Docker
+/// drivers (such as `openshelld`).
+#[derive(Debug, Clone)]
+pub struct DockerSharedSupervisor {
+    /// Host Unix domain socket owned by the shared supervisor's `RuntimeRouter`.
+    pub socket_path: PathBuf,
+    /// Gateway-side coordinator for assigning and withdrawing sandbox instances.
+    pub supervision: openshell_supervisor_control::SharedSupervision,
 }
 
 impl DockerComputeConfig {
@@ -354,6 +370,7 @@ impl Default for DockerComputeConfig {
             ipv6_egress: SupervisorIpv6EgressConfig::default(),
             provider_spiffe_workload_api_socket: None,
             app_armor_profile: None,
+            shared_supervisor: None,
         }
     }
 }
@@ -395,6 +412,8 @@ struct DockerDriverRuntimeConfig {
     /// Immutable gateway-normalized additional destination trust. This is
     /// deliberately separate from `DockerComputeConfig` and sandbox input.
     network_trust: Option<NetworkSupervisorTrustBundle>,
+    /// Multi-tenant shared supervisor owned by the gateway process, if active.
+    shared_supervisor: Option<DockerSharedSupervisor>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -984,25 +1003,38 @@ impl DockerComputeDriver {
             ))
         })?;
         let supervisor_grpc_endpoint = docker_config.grpc_endpoint.clone();
-        let supervisor_image = docker_config
-            .supervisor_image
-            .clone()
-            .unwrap_or_else(openshell_core::config::default_supervisor_image);
-        let supervisor_image_id =
-            ensure_runtime_image(&docker, &supervisor_image, "supervisor").await?;
-        let host_gateway_ip = if let Some(ip) = docker_config.host_gateway_ip {
-            Some(validate_docker_host_gateway_ip(
-                ip,
-                docker_config.supervisor_network_mode,
-            )?)
-        } else if docker_config.supervisor_network_mode == DockerSupervisorNetworkMode::Bridge
-            || Url::parse(&supervisor_grpc_endpoint).is_ok_and(|endpoint| {
-                matches!(endpoint.host(), Some(url::Host::Domain(host)) if host.eq_ignore_ascii_case(HOST_DOCKER_INTERNAL))
-            })
-        {
-            Some(resolve_docker_host_gateway(&docker, &supervisor_image_id, &docker_config.sandbox_label).await?)
+        let (supervisor_image_id, host_gateway_ip) = if docker_config.shared_supervisor.is_some() {
+            let host_gateway_ip = if let Some(ip) = docker_config.host_gateway_ip {
+                Some(validate_docker_host_gateway_ip(
+                    ip,
+                    docker_config.supervisor_network_mode,
+                )?)
+            } else {
+                docker_supervisor_host_address(&supervisor_grpc_endpoint)
+            };
+            (String::new(), host_gateway_ip)
         } else {
-            docker_supervisor_host_address(&supervisor_grpc_endpoint)
+            let supervisor_image = docker_config
+                .supervisor_image
+                .clone()
+                .unwrap_or_else(openshell_core::config::default_supervisor_image);
+            let supervisor_image_id =
+                ensure_runtime_image(&docker, &supervisor_image, "supervisor").await?;
+            let host_gateway_ip = if let Some(ip) = docker_config.host_gateway_ip {
+                Some(validate_docker_host_gateway_ip(
+                    ip,
+                    docker_config.supervisor_network_mode,
+                )?)
+            } else if docker_config.supervisor_network_mode == DockerSupervisorNetworkMode::Bridge
+                || Url::parse(&supervisor_grpc_endpoint).is_ok_and(|endpoint| {
+                    matches!(endpoint.host(), Some(url::Host::Domain(host)) if host.eq_ignore_ascii_case(HOST_DOCKER_INTERNAL))
+                })
+            {
+                Some(resolve_docker_host_gateway(&docker, &supervisor_image_id, &docker_config.sandbox_label).await?)
+            } else {
+                docker_supervisor_host_address(&supervisor_grpc_endpoint)
+            };
+            (supervisor_image_id, host_gateway_ip)
         };
         let sandbox_binary = if let Some(path) = docker_config.supervisor_bin.as_deref() {
             validate_linux_elf_binary(path).map_err(Error::config)?;
@@ -1067,6 +1099,7 @@ impl DockerComputeDriver {
                     .clone(),
                 app_armor_profile: docker_config.app_armor_profile.clone(),
                 network_trust,
+                shared_supervisor: docker_config.shared_supervisor.clone(),
             },
             events: broadcast::channel(WATCH_BUFFER).0,
             pending: Arc::new(Mutex::new(HashMap::new())),
@@ -1410,6 +1443,16 @@ impl DockerComputeDriver {
                         }
                     }
                 }
+                Some(bollard::models::MountPointTypeEnum::BIND)
+                    if self
+                        .config
+                        .shared_supervisor
+                        .as_ref()
+                        .is_some_and(|shared| {
+                            mount.destination.as_deref() == Some(BOUNDARY_SOCKET_MOUNT_PATH)
+                                && mount.source.as_deref().map(Path::new)
+                                    == Some(shared.socket_path.as_path())
+                        }) => {}
                 Some(bollard::models::MountPointTypeEnum::TMPFS) => {}
                 _ => self
                     .config
@@ -4911,6 +4954,10 @@ async fn prepare_docker_boundary_files(
         gpu_requested,
         listener_socket: PathBuf::from(BOUNDARY_SOCKET_MOUNT_PATH),
         control_socket: PathBuf::from(BOUNDARY_SOCKET_MOUNT_PATH),
+        route: config
+            .shared_supervisor
+            .as_ref()
+            .map(|_| openshell_sandbox_backend::runtime_routed::new_route_handle()),
         sandbox_tls: SandboxTlsServerConfig {
             certificate_chain_path: PathBuf::from(BOUNDARY_CERTIFICATE_MOUNT_PATH),
             private_key_path: PathBuf::from(BOUNDARY_PRIVATE_KEY_MOUNT_PATH),
@@ -5565,12 +5612,150 @@ async fn docker_workload_image_environment(
     Ok(environment)
 }
 
+fn generate_shared_proxy_ca_material()
+-> Result<openshell_supervisor_control::ProxyCaMaterial, Status> {
+    let key = openshell_crypto::pki::generate_keypair()
+        .map_err(|error| Status::internal(format!("generate proxy CA key: {error}")))?;
+    let mut params = rcgen::CertificateParams::default();
+    params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    params
+        .distinguished_name
+        .push(rcgen::DnType::CommonName, "OpenShell Sandbox CA");
+    params
+        .distinguished_name
+        .push(rcgen::DnType::OrganizationName, "OpenShell");
+    params.key_usages = vec![
+        rcgen::KeyUsagePurpose::KeyCertSign,
+        rcgen::KeyUsagePurpose::CrlSign,
+    ];
+    let certificate = openshell_crypto::pki::self_signed(params, &key)
+        .map_err(|error| Status::internal(format!("generate proxy CA certificate: {error}")))?;
+    let private_key_pem = key
+        .serialize_pem()
+        .map_err(|error| Status::internal(format!("export proxy CA key: {error}")))?;
+    Ok(openshell_supervisor_control::ProxyCaMaterial {
+        certificate_pem: certificate.pem(),
+        private_key_pem: openshell_supervisor_control::SecretPem::new(private_key_pem),
+    })
+}
+
+async fn spawn_docker_shared_control_process(
+    sandbox: &DriverSandbox,
+    config: &DockerDriverRuntimeConfig,
+    shared: &DockerSharedSupervisor,
+    _failure_context: DockerRuntimeFailureContext,
+) -> Result<DockerControlProcess, Status> {
+    let directory = docker_boundary_state_dir(sandbox, config)?;
+    let descriptor_bytes = tokio::fs::read(directory.join(RUNTIME_DESCRIPTOR_FILE))
+        .await
+        .map_err(|error| Status::internal(format!("read Docker runtime descriptor: {error}")))?;
+    let runtime_descriptor: SandboxRuntimeDescriptor = serde_json::from_slice(&descriptor_bytes)
+        .map_err(|error| Status::internal(format!("decode Docker runtime descriptor: {error}")))?;
+    let route = match &runtime_descriptor.transport {
+        openshell_sandbox_backend::boundary_protocol::SandboxTransport::RuntimeInitiatedRouted {
+            route,
+            ..
+        } => route.clone(),
+        other => {
+            return Err(Status::failed_precondition(format!(
+                "shared Docker supervisor requires a routed transport, got {other:?}"
+            )));
+        }
+    };
+    let auth_bytes = tokio::fs::read(directory.join(SUPERVISOR_AUTH_BUNDLE_FILE))
+        .await
+        .map_err(|error| {
+            Status::failed_precondition(format!("read Docker supervisor auth bundle: {error}"))
+        })?;
+    let auth: openshell_core::jwt::SupervisorAuthBundle = serde_json::from_slice(&auth_bytes)
+        .map_err(|error| {
+            Status::failed_precondition(format!("decode Docker supervisor auth bundle: {error}"))
+        })?;
+    let main_process_spec = tokio::fs::read_to_string(directory.join(MAIN_PROCESS_SPEC_FILE))
+        .await
+        .map_err(|error| Status::internal(format!("read Docker main process spec: {error}")))?;
+    let workspace_root = tokio::fs::read_to_string(directory.join(WORKSPACE_ROOT_FILE))
+        .await
+        .map_err(|error| Status::internal(format!("read Docker workspace root: {error}")))?;
+    let container_image = sandbox_image(sandbox).unwrap_or_else(|| config.default_image.clone());
+    let proxy_ca = generate_shared_proxy_ca_material()?;
+    let registration = openshell_supervisor_control::SandboxInstanceRegistration {
+        route: route.clone(),
+        sandbox_id: sandbox.id.clone(),
+        sandbox_name: sandbox.name.clone(),
+        runtime_descriptor,
+        auth,
+        main_process_spec,
+        workdir: Some(workspace_root),
+        container_image,
+        proxy_ca,
+        trace_context: openshell_supervisor_control::RegistrationTraceContext::current(),
+    };
+    let ready_timeout = Duration::from_secs(30);
+    shared
+        .supervision
+        .launch(
+            &registration,
+            None,
+            Some(tokio::time::Instant::now() + ready_timeout),
+            |_launch_material| async { Ok::<(), Status>(()) },
+        )
+        .await
+        .map_err(|error| {
+            Status::failed_precondition(format!(
+                "assign Docker sandbox '{}' to shared supervisor: {error}",
+                sandbox.id
+            ))
+        })?;
+    let ready = tokio::time::timeout(
+        ready_timeout,
+        shared.supervision.wait_for_ready(&route, &sandbox.id),
+    )
+    .await;
+    if !matches!(ready, Ok(true)) {
+        let observed = shared.supervision.supervision(&route, &sandbox.id);
+        tracing::warn!(
+            sandbox_id = %sandbox.id,
+            route = %route,
+            ?ready,
+            ?observed,
+            "shared supervisor readiness wait failed"
+        );
+        shared.supervision.withdraw(&route);
+        return Err(Status::deadline_exceeded(format!(
+            "shared supervisor did not become ready for Docker sandbox '{}'",
+            sandbox.id
+        )));
+    }
+    info!(
+        sandbox_id = %sandbox.id,
+        route = %route,
+        socket = %shared.socket_path.display(),
+        "Docker sandbox attached to shared in-process supervisor"
+    );
+    let (shutdown, shutdown_rx) = oneshot::channel();
+    let intentional_shutdown = Arc::new(AtomicBool::new(false));
+    let supervision = shared.supervision.clone();
+    let task = tokio::spawn(async move {
+        let _ = shutdown_rx.await;
+        supervision.withdraw(&route);
+    });
+    Ok(DockerControlProcess {
+        shutdown: Some(shutdown),
+        intentional_shutdown,
+        task,
+    })
+}
+
 async fn spawn_docker_control_process(
     docker: &Docker,
     sandbox: &DriverSandbox,
     config: &DockerDriverRuntimeConfig,
     failure_context: DockerRuntimeFailureContext,
 ) -> Result<DockerControlProcess, Status> {
+    if let Some(shared) = config.shared_supervisor.as_ref() {
+        return spawn_docker_shared_control_process(sandbox, config, shared, failure_context).await;
+    }
     // This is the last gateway-side check before the trusted container gets a
     // bind mount. It catches replacement/tamper after workload preparation
     // without ever exposing the artifact to that workload.
@@ -6427,18 +6612,34 @@ fn build_container_create_body_for_image(
         }),
         ..Default::default()
     });
-    // The runtime only dials the supervisor-owned socket; it never writes here.
-    user_mounts.push(Mount {
-        target: Some(BOUNDARY_CONTROL_MOUNT_PATH.to_string()),
-        source: Some(docker_control_volume_name_by_id(&sandbox.id, config)),
-        typ: Some(MountTypeEnum::VOLUME),
-        read_only: Some(true),
-        volume_options: Some(MountVolumeOptions {
-            no_copy: Some(true),
+    // The runtime only dials the supervisor-owned socket.
+    if let Some(shared) = &config.shared_supervisor {
+        let source = shared.socket_path.to_str().ok_or_else(|| {
+            Status::internal(format!(
+                "shared supervisor socket path is not valid UTF-8: {}",
+                shared.socket_path.display()
+            ))
+        })?;
+        user_mounts.push(Mount {
+            target: Some(BOUNDARY_SOCKET_MOUNT_PATH.to_string()),
+            source: Some(source.to_string()),
+            typ: Some(MountTypeEnum::BIND),
+            read_only: Some(false),
             ..Default::default()
-        }),
-        ..Default::default()
-    });
+        });
+    } else {
+        user_mounts.push(Mount {
+            target: Some(BOUNDARY_CONTROL_MOUNT_PATH.to_string()),
+            source: Some(docker_control_volume_name_by_id(&sandbox.id, config)),
+            typ: Some(MountTypeEnum::VOLUME),
+            read_only: Some(true),
+            volume_options: Some(MountVolumeOptions {
+                no_copy: Some(true),
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+    }
 
     let user_bind_strings = docker_driver_bind_strings(driver_config)?;
     let device_requests = gpu_device_ids.map(|device_ids| {

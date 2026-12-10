@@ -19,11 +19,12 @@ use openshell_server::{
 };
 
 pub fn register(registry: &mut ComputeDriverRegistry) {
-    let registration = ComputeDriverRegistration::new("docker", 300, None, DockerFactory)
-        .expect("first-party driver name is valid")
-        .with_telemetry_category(TelemetryComputeDriver::anonymous_category("docker"))
-        .with_table_detection(detect)
-        .with_in_process_tracing(openshell_driver_docker::otel_tracing::TRACING);
+    let registration =
+        ComputeDriverRegistration::new("docker", 300, None, DockerFactory::default())
+            .expect("first-party driver name is valid")
+            .with_telemetry_category(TelemetryComputeDriver::anonymous_category("docker"))
+            .with_table_detection(detect)
+            .with_in_process_tracing(openshell_driver_docker::otel_tracing::TRACING);
     registry
         .install(registration)
         .expect("first-party driver names are unique");
@@ -62,8 +63,11 @@ fn detect(context: &DriverDetectionContext<'_>) -> DriverDetection {
     }
 }
 
-#[derive(Clone, Copy)]
-struct DockerFactory;
+#[derive(Default)]
+struct DockerFactory {
+    #[cfg(all(target_os = "linux", feature = "supervisor"))]
+    shared_host: std::sync::Mutex<Option<crate::shared_supervisor::DesktopSharedSupervisor>>,
+}
 
 #[async_trait::async_trait]
 impl ComputeDriverFactory for DockerFactory {
@@ -73,6 +77,11 @@ impl ComputeDriverFactory for DockerFactory {
 
     fn supports_network_supervisor_trust(&self) -> bool {
         true
+    }
+
+    #[cfg(all(target_os = "linux", feature = "supervisor"))]
+    fn uses_shared_supervision(&self, _context: ComputeDriverConfigContext<'_>) -> Result<bool> {
+        Ok(true)
     }
 
     fn validate_config(&self, context: ComputeDriverConfigContext<'_>) -> Result<()> {
@@ -128,6 +137,28 @@ impl ComputeDriverFactory for DockerFactory {
             .map(OtlpConfig::supervisor_otlp)
             .unwrap_or_default();
         config.supervisor_gateway_name = Some(context.gateway_name().to_string());
+
+        #[cfg(all(target_os = "linux", feature = "supervisor"))]
+        {
+            let supervision = context.shared_supervision();
+            let gateway_endpoint = format!(
+                "https://127.0.0.1:{}",
+                context.gateway_bind_address().port()
+            );
+            let shared_host = crate::shared_supervisor::DesktopSharedSupervisor::start(
+                &supervision,
+                gateway_endpoint,
+            )?;
+            let socket_path = shared_host.socket_path().to_path_buf();
+            *self
+                .shared_host
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(shared_host);
+            config.shared_supervisor = Some(openshell_driver_docker::DockerSharedSupervisor {
+                socket_path,
+                supervision,
+            });
+        }
 
         let driver = DockerComputeDriver::new(
             context.gateway_bind_address(),

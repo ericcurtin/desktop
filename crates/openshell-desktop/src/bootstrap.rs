@@ -129,6 +129,11 @@ fn write_file(path: &Path, contents: &str, owner_only: bool) -> Result<()> {
     Ok(())
 }
 
+/// Returns the default local gateway CA certificate path if resolvable.
+pub fn local_tls_ca_path() -> Option<PathBuf> {
+    resolve_local_tls_dir().ok().map(|dir| dir.join("ca.crt"))
+}
+
 fn resolve_local_tls_dir() -> Result<PathBuf> {
     if let Some(path) = std::env::var_os("OPENSHELL_LOCAL_TLS_DIR") {
         return Ok(PathBuf::from(path));

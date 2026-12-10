@@ -82,6 +82,7 @@ impl Fixture {
             gpu_requested: false,
             listener_socket: BOUNDARY_SOCKET_MOUNT_PATH.into(),
             control_socket: BOUNDARY_SOCKET_MOUNT_PATH.into(),
+            route: None,
             sandbox_tls: SandboxTlsServerConfig {
                 certificate_chain_path: BOUNDARY_CERTIFICATE_MOUNT_PATH.into(),
                 private_key_path: BOUNDARY_PRIVATE_KEY_MOUNT_PATH.into(),

@@ -38,6 +38,7 @@ openshell-ocsf = { workspace = true, optional = true }
 openshell-otel = { workspace = true, optional = true }
 openshell-sandbox-backend = { workspace = true, optional = true }
 openshell-supervisor = { workspace = true, default-features = false, features = ["bundled-ca-roots"], optional = true }
+openshell-supervisor-control = { workspace = true, optional = true }
 openshell-supervisor-network = { workspace = true, default-features = false, features = ["bundled-ca-roots"], optional = true }
 openshell-supervisor-process = { workspace = true, optional = true }
 opentelemetry = { workspace = true, optional = true }
@@ -63,6 +64,7 @@ supervisor = [
     "dep:openshell-otel",
     "dep:openshell-sandbox-backend",
     "dep:openshell-supervisor",
+    "dep:openshell-supervisor-control",
     "dep:openshell-supervisor-network",
     "dep:openshell-supervisor-process",
     "dep:opentelemetry",

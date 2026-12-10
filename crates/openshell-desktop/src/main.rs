@@ -56,6 +56,7 @@ fn main() -> Result<()> {
     }
 
     openshell_desktop::bootstrap::ensure_local_pki_if_needed(&raw_args)?;
+    ensure_local_tls_ca_env();
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -75,4 +76,22 @@ fn is_supervisor_argv0(argv0: Option<&str>) -> bool {
         .file_name()
         .and_then(std::ffi::OsStr::to_str)
         == Some("openshell-supervisor")
+}
+
+/// Expose the local gateway CA to the in-process shared supervisor before the
+/// Tokio runtime spawns any threads.
+#[allow(unsafe_code)]
+fn ensure_local_tls_ca_env() {
+    if std::env::var_os(openshell_core::sandbox_env::TLS_CA).is_some() {
+        return;
+    }
+    if let Some(ca_path) = openshell_desktop::bootstrap::local_tls_ca_path()
+        && ca_path.is_file()
+    {
+        // SAFETY: called in `main()` before starting the Tokio runtime or any
+        // background threads.
+        unsafe {
+            std::env::set_var(openshell_core::sandbox_env::TLS_CA, &ca_path);
+        }
+    }
 }
