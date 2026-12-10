@@ -4,7 +4,6 @@
 use clap::Parser;
 use miette::{IntoDiagnostic, Result};
 use std::future::Future;
-use std::net::SocketAddr;
 use std::num::{NonZeroI64, NonZeroU64};
 use std::path::PathBuf;
 use tracing::info;
@@ -30,14 +29,7 @@ struct Args {
     admission_config_json: openshell_core::resource_admission::DriverAdmissionConfig,
     /// Public compute-driver Unix socket used by an external gateway.
     #[arg(long, env = "OPENSHELL_COMPUTE_DRIVER_SOCKET")]
-    bind_socket: Option<PathBuf>,
-
-    #[arg(
-        long,
-        env = "OPENSHELL_COMPUTE_DRIVER_BIND",
-        default_value = "127.0.0.1:50061"
-    )]
-    bind_address: SocketAddr,
+    bind_socket: PathBuf,
 
     #[arg(long, env = "OPENSHELL_LOG_LEVEL", default_value = "info")]
     log_level: String,
@@ -288,30 +280,20 @@ async fn main() -> Result<()> {
     .into_diagnostic()?;
 
     let service = ComputeDriverServer::new(ComputeDriverService::new(driver));
-    if let Some(socket_path) = args.bind_socket {
-        let listener = openshell_core::external_driver_socket::bind_private(&socket_path)
-            .map_err(|err| miette::miette!("{err}"))?;
-        let _cleanup =
-            openshell_core::external_driver_socket::SocketCleanup::new(socket_path.clone());
-        info!(socket = %socket_path.display(), "Starting Podman compute driver");
-        tonic::transport::Server::builder()
-            .layer(openshell_otel::compute_driver_rpc_layer())
-            .add_service(service)
-            .serve_with_incoming_shutdown(
-                openshell_core::external_driver_socket::SameUidUnixIncoming::new(listener),
-                shutdown_signal(),
-            )
-            .await
-            .into_diagnostic()
-    } else {
-        info!(address = %args.bind_address, "Starting Podman compute driver");
-        tonic::transport::Server::builder()
-            .layer(openshell_otel::compute_driver_rpc_layer())
-            .add_service(service)
-            .serve_with_shutdown(args.bind_address, shutdown_signal())
-            .await
-            .into_diagnostic()
-    }
+    let listener = openshell_core::external_driver_socket::bind_private(&args.bind_socket)
+        .map_err(|err| miette::miette!("{err}"))?;
+    let _cleanup =
+        openshell_core::external_driver_socket::SocketCleanup::new(args.bind_socket.clone());
+    info!(socket = %args.bind_socket.display(), "Starting Podman compute driver");
+    tonic::transport::Server::builder()
+        .layer(openshell_otel::compute_driver_rpc_layer())
+        .add_service(service)
+        .serve_with_incoming_shutdown(
+            openshell_core::external_driver_socket::SameUidUnixIncoming::new(listener),
+            shutdown_signal(),
+        )
+        .await
+        .into_diagnostic()
 }
 
 async fn select_shutdown_signal(
@@ -355,6 +337,9 @@ async fn shutdown_signal() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::error::ErrorKind;
+
+    const BIND_SOCKET: &str = "/run/openshell/driver.sock";
 
     #[tokio::test]
     async fn shutdown_completes_when_termination_signal_arrives() {
@@ -365,6 +350,8 @@ mod tests {
     fn accepts_gateway_otlp_configuration() {
         let args = Args::try_parse_from([
             "openshell-driver-podman",
+            "--bind-socket",
+            BIND_SOCKET,
             "--otlp-endpoint",
             "http://collector.internal:4317",
             "--gateway-name",
@@ -381,8 +368,9 @@ mod tests {
 
     #[test]
     fn standalone_defaults_preserve_health_checks_and_reject_zero_limits() {
-        let defaults = Args::try_parse_from(["openshell-driver-podman"])
-            .expect("standalone driver defaults should parse");
+        let defaults =
+            Args::try_parse_from(["openshell-driver-podman", "--bind-socket", BIND_SOCKET])
+                .expect("standalone driver defaults should parse");
         assert_eq!(
             defaults.health_check_interval_secs.map(NonZeroU64::get),
             Some(10)
@@ -398,5 +386,31 @@ mod tests {
             let error = result.err().expect("error was asserted above");
             assert!(error.to_string().contains("invalid value"), "flag: {flag}");
         }
+    }
+
+    #[test]
+    fn requires_a_unix_socket() {
+        temp_env::with_var_unset("OPENSHELL_COMPUTE_DRIVER_SOCKET", || {
+            let error = Args::try_parse_from(["openshell-driver-podman"])
+                .err()
+                .expect("the driver must not start without a socket");
+            assert_eq!(error.kind(), ErrorKind::MissingRequiredArgument);
+            assert!(error.to_string().contains("--bind-socket"), "{error}");
+        });
+    }
+
+    #[test]
+    fn rejects_a_tcp_bind_address() {
+        let error = Args::try_parse_from([
+            "openshell-driver-podman",
+            "--bind-socket",
+            BIND_SOCKET,
+            "--bind-address",
+            "127.0.0.1:0",
+        ])
+        .err()
+        .expect("the driver must not accept a TCP listener address");
+        assert_eq!(error.kind(), ErrorKind::UnknownArgument);
+        assert!(error.to_string().contains("--bind-address"), "{error}");
     }
 }
